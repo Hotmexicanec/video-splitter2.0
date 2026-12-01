@@ -127,7 +127,8 @@
   <p class="note">Рекламные вставки требуют перекодирования, поэтому обработка может занять много времени и памяти. Исходный файл не изменяется. На телефонах большие видео могут не обработаться из-за ограничений браузера.</p>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd/ffmpeg.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.6/dist/umd/ffmpeg.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/umd/index.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
 <script>
 (() => {
@@ -288,21 +289,17 @@
     show("pick");
   }
 
-  async function blobURL(url,type){
-    const r=await fetch(url);
-    if(!r.ok)throw Error("Не удалось загрузить компонент обработки видео");
-    return URL.createObjectURL(new Blob([await r.arrayBuffer()],{type}));
-  }
-
   async function ensure(){
     if(loaded)return;
     status("Загрузка модуля обработки видео…");
-    const base="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd",core="https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd";
-    const worker=await blobURL(base+"/814.ffmpeg.js","text/javascript");
-    const coreJs=await blobURL(core+"/ffmpeg-core.js","text/javascript");
-    const wasm=await blobURL(core+"/ffmpeg-core.wasm","application/wasm");
-    const f=new FFmpegWASM.FFmpeg();
-    await f.load({classWorkerURL:worker,coreURL:coreJs,wasmURL:wasm});
+    const {FFmpeg}=FFmpegWASM;
+    const {toBlobURL}=FFmpegUtil;
+    const coreBase="https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd";
+    const f=new FFmpeg();
+    await f.load({
+      coreURL:await toBlobURL(`${coreBase}/ffmpeg-core.js`,"text/javascript"),
+      wasmURL:await toBlobURL(`${coreBase}/ffmpeg-core.wasm`,"application/wasm")
+    });
     ffmpeg=f;
     loaded=true;
   }
