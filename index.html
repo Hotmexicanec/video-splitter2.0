@@ -84,6 +84,7 @@
   .clip { border:1px solid var(--line); border-radius:12px; padding:12px; margin:10px 0; }
   .clip a { color:var(--accent); }
   .small { font-size:.85rem; color:var(--muted); }
+  .file-status { color:var(--ok); font-size:.85rem; margin-top:6px; font-weight:500; }
   .preview { max-width:100%; max-height:220px; border-radius:10px; margin-top:8px; }
   .inline { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .inline input[type=checkbox] { position:static; opacity:1; width:auto; }
@@ -99,7 +100,7 @@
     <label class="drop" id="drop"><strong>Выбрать исходное видео</strong>Форматы: MP4, MOV, MKV, WebM, AVI и другие<input type="file" id="file" accept="video/*,.mkv,.mov,.mp4,.m4v,.webm,.avi,.ts"></label>
     <p class="err" id="pickErr" hidden></p>
   </section>
-  <section class="panel" id="editor">
+  <section class="panel" id="editor" hidden>
     <div class="file"><span class="name" id="fname"></span><span class="size" id="fsize"></span></div>
     <div class="small" id="durationInfo">Длительность: определяется после выбора видео</div>
     <div class="settings">
@@ -138,107 +139,287 @@
   const fmtSize=b=>b>=1073741824?(b/1073741824).toFixed(2)+" ГБ":(b/1048576).toFixed(1)+" МБ";
   const setProgress=p=>{p=Math.max(0,Math.min(100,Math.round(p)));$("pct").textContent=p+"%";$("bar").style.width=p+"%";$("barWrap").setAttribute("aria-valuenow",p);};
   const status=t=>$("status").textContent=t;
-  function pick(f){$("pickErr").hidden=true;if(!f)return;
-    if(!(f.type.startsWith("video/")||/\.(mp4|mov|mkv|m4v|webm|avi|ts|flv|wmv|mpg|mpeg|3gp)$/i.test(f.name))){$("pickErr").textContent="Выберите видеофайл."; $("pickErr").hidden=false;return;}
-    if(f.size>MAX){$("pickErr").textContent="Файл больше 2 ГБ. Браузерная обработка ограничена."; $("pickErr").hidden=false;return;}
-    file=f;$("fname").textContent=f.name;$("fsize").textContent=fmtSize(f.size);
-    const v=document.createElement("video");v.preload="metadata";v.src=URL.createObjectURL(f);
-    v.onloadedmetadata=()=>{duration=v.duration;$("durationInfo").textContent="Длительность: "+duration.toFixed(1)+" сек.";URL.revokeObjectURL(v.src);};
-    ads=[{time:30,enabled:true,type:"image",key:false,similarity:.12,blend:.08},{time:90,enabled:true,type:"image",key:false,similarity:.12,blend:.08}];adFiles=[];renderAds();show("editor");
+
+  function updateStartBtn(){
+    const btn=$("start");
+    if(file){
+      btn.disabled=false;
+      btn.textContent="Начать обработку";
+    }else{
+      btn.disabled=true;
+      btn.textContent="Сначала выберите исходное видео";
+    }
   }
+
+  function pick(f){
+    $("pickErr").hidden=true;
+    if(!f)return;
+    if(!(f.type.startsWith("video/")||/\.(mp4|mov|mkv|m4v|webm|avi|ts|flv|wmv|mpg|mpeg|3gp)$/i.test(f.name))){
+      $("pickErr").textContent="Выберите видеофайл.";
+      $("pickErr").hidden=false;
+      return;
+    }
+    if(f.size>MAX){
+      $("pickErr").textContent="Файл больше 2 ГБ. Браузерная обработка ограничена.";
+      $("pickErr").hidden=false;
+      return;
+    }
+    file=f;
+    $("fname").textContent=f.name;
+    $("fsize").textContent=fmtSize(f.size);
+    const v=document.createElement("video");
+    v.preload="metadata";
+    v.src=URL.createObjectURL(f);
+    v.onloadedmetadata=()=>{
+      duration=v.duration||0;
+      $("durationInfo").textContent="Длительность: "+duration.toFixed(1)+" сек.";
+      URL.revokeObjectURL(v.src);
+    };
+    if(!ads.length){
+      ads=[
+        {time:30,enabled:true,type:"image",key:false,similarity:.12,blend:.08},
+        {time:90,enabled:true,type:"image",key:false,similarity:.12,blend:.08}
+      ];
+      adFiles=[{},{}];
+    }
+    renderAds();
+    updateStartBtn();
+    show("editor");
+  }
+
   $("file").addEventListener("change",e=>pick(e.target.files[0]));
-  const drop=$("drop");["dragenter","dragover"].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add("over");}));
+  const drop=$("drop");
+  ["dragenter","dragover"].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add("over");}));
   ["dragleave","drop"].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove("over");}));
   drop.addEventListener("drop",e=>pick(e.dataTransfer.files[0]));
-  function renderAds(){const host=$("ads");host.innerHTML="";
-    ads.forEach((a,i)=>{const row=document.createElement("div");row.className="banner-row";
+
+  function renderAds(){
+    const host=$("ads");
+    host.innerHTML="";
+    ads.forEach((a,i)=>{
+      adFiles[i]=adFiles[i]||{};
+      const curVisual=adFiles[i].visual;
+      const curAudio=adFiles[i].audio;
+      const row=document.createElement("div");
+      row.className="banner-row";
       row.innerHTML=`<div class="inline"><strong>Баннер ${i+1}</strong><label class="inline"><input type="checkbox" data-field="enabled" ${a.enabled?"checked":""}>Включена</label><button class="ghost" data-remove>Удалить</button></div>
-      <div class="settings"><label>Момент вставки (сек.)<input type="number" min="0" data-field="time" value="${a.time}"></label><label>Тип рекламы<select data-field="type"><option value="image">Изображение</option><option value="video">Рекламное видео</option></select></label></div>
+      <div class="settings"><label>Момент вставки (сек.)<input type="number" min="0" data-field="time" value="${a.time}"></label><label>Тип рекламы<select data-field="type"><option value="image" ${a.type==="image"?"selected":""}>Изображение</option><option value="video" ${a.type==="video"?"selected":""}>Рекламное видео</option></select></label></div>
       <label>Выбрать файл баннера (PNG/JPG/WEBP или MP4)<input type="file" data-file accept="image/png,image/jpeg,image/webp,video/mp4,video/*"></label>
+      <div class="file-status" data-info>${curVisual?`Выбран файл: ${curVisual.name} (${fmtSize(curVisual.size)})`:""}</div>
       <label class="inline"><input type="checkbox" data-field="key" ${a.key?"checked":""}>Удалить зелёный фон (хромакей)</label>
       <div class="settings"><label>Similarity<input type="number" step="0.01" min="0.01" max="1" data-field="similarity" value="${a.similarity}"></label><label>Edge softness / Blend<input type="number" step="0.01" min="0" max="1" data-field="blend" value="${a.blend}"></label></div>
-      <label>Отдельный звук для изображения (необязательно)<input type="file" data-audio accept="audio/*"></label><div class="small" data-info></div>`;
-      row.querySelectorAll("[data-field]").forEach(el=>{const field=el.dataset.field;el.addEventListener("change",()=>{a[field]=el.type==="checkbox"?el.checked:el.type==="number"?Number(el.value):el.value;drawTimeline();});});
-      row.querySelector("[data-file]").addEventListener("change",e=>{adFiles[i]=adFiles[i]||{};adFiles[i].visual=e.target.files[0];a.type=e.target.files[0]?.type.startsWith("video/")?"video":"image";row.querySelector('[data-field="type"]').value=a.type;});
-      row.querySelector("[data-audio]").addEventListener("change",e=>{adFiles[i]=adFiles[i]||{};adFiles[i].audio=e.target.files[0];});
-      row.querySelector("[data-remove]").onclick=()=>{ads.splice(i,1);adFiles.splice(i,1);renderAds();};
+      <label>Отдельный звук для изображения (необязательно)<input type="file" data-audio accept="audio/*"></label>
+      <div class="file-status" data-audio-info>${curAudio?`Звук: ${curAudio.name} (${fmtSize(curAudio.size)})`:""}</div>`;
+
+      row.querySelectorAll("[data-field]").forEach(el=>{
+        const field=el.dataset.field;
+        el.addEventListener("change",()=>{
+          a[field]=el.type==="checkbox"?el.checked:el.type==="number"?Number(el.value):el.value;
+          drawTimeline();
+        });
+      });
+
+      const infoEl=row.querySelector("[data-info]");
+      row.querySelector("[data-file]").addEventListener("change",e=>{
+        const f=e.target.files[0];
+        adFiles[i]=adFiles[i]||{};
+        adFiles[i].visual=f;
+        if(f){
+          a.type=f.type.startsWith("video/")?"video":"image";
+          row.querySelector('[data-field="type"]').value=a.type;
+          infoEl.textContent=`Выбран файл: ${f.name} (${fmtSize(f.size)})`;
+        }else{
+          infoEl.textContent="";
+        }
+      });
+
+      const audioInfoEl=row.querySelector("[data-audio-info]");
+      row.querySelector("[data-audio]").addEventListener("change",e=>{
+        const f=e.target.files[0];
+        adFiles[i]=adFiles[i]||{};
+        adFiles[i].audio=f;
+        audioInfoEl.textContent=f?`Звук: ${f.name} (${fmtSize(f.size)})`:"";
+      });
+
+      row.querySelector("[data-remove]").onclick=()=>{
+        ads.splice(i,1);
+        adFiles.splice(i,1);
+        renderAds();
+      };
       host.appendChild(row);
-    });drawTimeline();
+    });
+    drawTimeline();
   }
-  function drawTimeline(){const t=$("timeline");t.innerHTML="";const seg=Number($("segment").value)||120;
-    ads.forEach(a=>{if(!a.enabled||a.time>=seg)return;const m=document.createElement("div");m.className="marker";m.style.left=(a.time/seg*100)+"%";m.title=a.time+" sec";t.appendChild(m);});
+
+  function drawTimeline(){
+    const t=$("timeline");
+    t.innerHTML="";
+    const seg=Number($("segment").value)||120;
+    ads.forEach(a=>{
+      if(!a.enabled||a.time>=seg)return;
+      const m=document.createElement("div");
+      m.className="marker";
+      m.style.left=(a.time/seg*100)+"%";
+      m.title=a.time+" sec";
+      t.appendChild(m);
+    });
     $("timelineLabel").textContent="Шкала: 0–"+seg+" сек. Жёлтые отметки — места рекламных вставок.";
   }
-  $("addAd").onclick=()=>{ads.push({time:Math.min(120,(Number($("segment").value)||120)-1),enabled:true,type:"image",key:false,similarity:.12,blend:.08});adFiles.push({});renderAds();};
-  $("segment").oninput=drawTimeline;$("adDuration").oninput=drawTimeline;
+
+  $("addAd").onclick=()=>{
+    ads.push({time:Math.min(120,(Number($("segment").value)||120)-1),enabled:true,type:"image",key:false,similarity:.12,blend:.08});
+    adFiles.push({});
+    renderAds();
+  };
+  $("segment").oninput=drawTimeline;
+  $("adDuration").oninput=drawTimeline;
   $("change").onclick=$("again").onclick=reset;
   $("retry").onclick=()=>show("editor");
-  function reset(){file=null;ads=[];adFiles=[];outputs=[];$("file").value="";show("pick");}
-  async function blobURL(url,type){const r=await fetch(url);if(!r.ok)throw Error("Не удалось загрузить компонент обработки видео");return URL.createObjectURL(new Blob([await r.arrayBuffer()],{type}));}
-  async function ensure(){if(loaded)return;status("Загрузка модуля обработки видео…");
+
+  function reset(){
+    file=null;
+    ads=[];
+    adFiles=[];
+    outputs=[];
+    duration=0;
+    $("file").value="";
+    $("durationInfo").textContent="Длительность: определяется после выбора видео";
+    updateStartBtn();
+    show("pick");
+  }
+
+  async function blobURL(url,type){
+    const r=await fetch(url);
+    if(!r.ok)throw Error("Не удалось загрузить компонент обработки видео");
+    return URL.createObjectURL(new Blob([await r.arrayBuffer()],{type}));
+  }
+
+  async function ensure(){
+    if(loaded)return;
+    status("Загрузка модуля обработки видео…");
     const base="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd",core="https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd";
     const worker=await blobURL(base+"/814.ffmpeg.js","text/javascript");
     const coreJs=await blobURL(core+"/ffmpeg-core.js","text/javascript");
     const wasm=await blobURL(core+"/ffmpeg-core.wasm","application/wasm");
     const f=new FFmpegWASM.FFmpeg();
-    await f.load({classWorkerURL:worker,coreURL:coreJs,wasmURL:wasm});ffmpeg=f;loaded=true;
+    await f.load({classWorkerURL:worker,coreURL:coreJs,wasmURL:wasm});
+    ffmpeg=f;
+    loaded=true;
   }
-  function safeName(n){return n.replace(/[\\/:*?"<>|]+/g,"_");}
-  function esc(s){return s.replace(/'/g,"'\\''");}
-  async function run(){if(!file){alert("Сначала выберите исходное видео.");return;}show("work");$("workErr").hidden=true;setProgress(0);outputs=[];
-    try{await ensure();status("Загрузка исходного видео…");await ffmpeg.writeFile("source.mp4",new Uint8Array(await file.arrayBuffer()));
-      const seg=Number($("segment").value);if(!seg||seg<1)throw Error("Длительность фрагмента должна быть не меньше 1 секунды.");
+
+  async function run(){
+    if(!file){alert("Сначала выберите исходное видео.");return;}
+    show("work");
+    $("workErr").hidden=true;
+    $("retry").hidden=true;
+    setProgress(0);
+    outputs=[];
+    try{
+      await ensure();
+      status("Загрузка исходного видео…");
+      await ffmpeg.writeFile("source.mp4",new Uint8Array(await file.arrayBuffer()));
+      const seg=Number($("segment").value);
+      if(!seg||seg<1)throw Error("Длительность фрагмента должна быть не меньше 1 секунды.");
       const total=duration?Math.ceil(duration/seg):1;
       for(let ci=0;ci<total;ci++){
-        const start=ci*seg,clipLen=Math.min(seg,duration-start);if(clipLen<=0)break;
-        status(`Обработка фрагмента ${ci+1} из ${total}…`);setProgress(ci/total*100);
-        // Extract each clip first. Re-encoding allows exact pause insertion and A/V sync.
+        const start=ci*seg;
+        const clipLen=duration?Math.min(seg,duration-start):seg;
+        if(clipLen<=0)break;
+        status(`Обработка фрагмента ${ci+1} из ${total}…`);
+        setProgress(ci/total*100);
         const raw=`raw_${ci}.mp4`;
         await ffmpeg.exec(["-ss",String(start),"-i","source.mp4","-t",String(clipLen),"-map","0:v:0","-map","0:a?","-c","copy",raw]);
-        let current=raw;let offset=0;const valid=ads.filter(a=>a.enabled&&a.time<clipLen).sort((a,b)=>a.time-b.time);
-        // Sequentially insert ads by splitting the timeline into media intervals and concatenating.
-        // Segment timestamps may be adjusted by the stream-copy extraction; filter-based assembly handles audio.
+        let current=raw;
+        let offset=0;
+        const valid=ads.filter(a=>a.enabled&&a.time<clipLen).sort((a,b)=>a.time-b.time);
         for(let ai=0;ai<valid.length;ai++){
           const ad=valid[ai],idx=ads.indexOf(ad),assets=adFiles[idx]||{},visual=assets.visual,audio=assets.audio;
           if(!visual)continue;
           const adLen=Number($("adDuration").value)||10,volume=(Number($("adVolume").value)||0)/100;
           const mediaName=`admedia_${ci}_${ai}.mp4`;
           if(visual.type.startsWith("video/"))await ffmpeg.writeFile(mediaName,new Uint8Array(await visual.arrayBuffer()));
-          else {const ext=(visual.name.split(".").pop()||"png").toLowerCase();const bn=`banner_${ci}_${ai}.${ext}`;await ffmpeg.writeFile(bn,new Uint8Array(await visual.arrayBuffer()));
-            if(audio){const ae=(audio.name.split(".").pop()||"wav").toLowerCase();const an=`adaudio_${ci}_${ai}.${ae}`;await ffmpeg.writeFile(an,new Uint8Array(await audio.arrayBuffer()));await ffmpeg.exec(["-loop","1","-i",bn,"-i",an,"-t",String(adLen),"-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",mediaName]);}
+          else {
+            const ext=(visual.name.split(".").pop()||"png").toLowerCase();
+            const bn=`banner_${ci}_${ai}.${ext}`;
+            await ffmpeg.writeFile(bn,new Uint8Array(await visual.arrayBuffer()));
+            if(audio){
+              const ae=(audio.name.split(".").pop()||"wav").toLowerCase();
+              const an=`adaudio_${ci}_${ai}.${ae}`;
+              await ffmpeg.writeFile(an,new Uint8Array(await audio.arrayBuffer()));
+              await ffmpeg.exec(["-loop","1","-i",bn,"-i",an,"-t",String(adLen),"-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",mediaName]);
+            }
             else await ffmpeg.exec(["-loop","1","-i",bn,"-t",String(adLen),"-f","lavfi","-i","anullsrc=channel_layout=stereo:sample_rate=44100","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",mediaName]);
           }
-          // Compose a sequential edit list: time-positioned main media sections and ad media.
-          const next=`assembled_${ci}_${ai}.mp4`;const pauseAt=ad.time-offset;
+          const next=`assembled_${ci}_${ai}.mp4`;
+          const pauseAt=ad.time-offset;
           if(pauseAt<0)continue;
-          // Build interval split via trimming, then concat. Main clip source is raw clip and its audio.
-          let adInput=mediaName;let graph;
           if($("adMode").value==="overlay"&&visual.type.startsWith("image/")){
-            // Overlay mode shows the image over the main video while the underlying content continues.
-            // Full pause is default; overlay mode is intentionally non-pausing.
-            const ext=(visual.name.split(".").pop()||"png").toLowerCase();const bn=`banner_overlay_${ci}_${ai}.${ext}`;await ffmpeg.writeFile(bn,new Uint8Array(await visual.arrayBuffer()));
-            graph=`[0:v][1:v]overlay=(W-w)/2:(H-h)/2[v];[0:a]volume=1[a]`;
-            await ffmpeg.exec(["-i",current,"-loop","1","-i",bn,"-filter_complex",graph,"-map","[v]","-map","[a]","-t",String(clipLen)," -c:v","libx264","-c:a","aac",next]);current=next;continue;
+            const ext=(visual.name.split(".").pop()||"png").toLowerCase();
+            const bn=`banner_overlay_${ci}_${ai}.${ext}`;
+            await ffmpeg.writeFile(bn,new Uint8Array(await visual.arrayBuffer()));
+            const graph=`[0:v][1:v]overlay=(W-w)/2:(H-h)/2:enable='between(t,${ad.time},${ad.time+adLen})'[v];[0:a]volume=1[a]`;
+            await ffmpeg.exec(["-i",current,"-loop","1","-i",bn,"-filter_complex",graph,"-map","[v]","-map","[a]","-t",String(clipLen),"-c:v","libx264","-c:a","aac",next]);
+            current=next;
+            continue;
           }
-          // Note: split/cut/concat with accurate timestamps. Advertising audio replaces original audio in the pause.
           const tail=Math.max(0,clipLen-ad.time-adLen);
           const inputs=["-i",current,"-i",mediaName];
           let filter=`[0:v]trim=0:${ad.time},setpts=PTS-STARTPTS[v0];[0:a]atrim=0:${ad.time},asetpts=PTS-STARTPTS[a0];[1:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1[v1];[1:a]volume=${$("muteAds").checked?0:volume},asetpts=PTS-STARTPTS[a1];`;
-          if(tail>0){filter+=`[0:v]trim=${ad.time}:${clipLen},setpts=PTS-STARTPTS[v2];[0:a]atrim=${ad.time}:${clipLen},asetpts=PTS-STARTPTS[a2];[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[outv][outa]`;}
+          if(tail>0){
+            filter+=`[0:v]trim=${ad.time}:${clipLen},setpts=PTS-STARTPTS[v2];[0:a]atrim=${ad.time}:${clipLen},asetpts=PTS-STARTPTS[a2];[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[outv][outa]`;
+          }
           else filter+=`[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa]`;
-          await ffmpeg.exec([...inputs,"-filter_complex",filter,"-map","[outv]","-map","[outa]","-c:v","libx264","-preset","ultrafast","-crf","23","-c:a","aac",next]);current=next;offset=ad.time+adLen;
+          await ffmpeg.exec([...inputs,"-filter_complex",filter,"-map","[outv]","-map","[outa]","-c:v","libx264","-preset","ultrafast","-crf","23","-c:a","aac",next]);
+          current=next;
+          offset=ad.time+adLen;
         }
         const final=`clip_${String(ci+1).padStart(3,"0")}.mp4`;
-        if(current!==raw)await ffmpeg.exec(["-i",current,"-c","copy",final]);else await ffmpeg.exec(["-i",raw,"-c","copy",final]);
-        const data=await ffmpeg.readFile(final);outputs.push({name:final,data});setProgress((ci+1)/total*100);
+        if(current!==raw)await ffmpeg.exec(["-i",current,"-c","copy",final]);
+        else await ffmpeg.exec(["-i",raw,"-c","copy",final]);
+        const data=await ffmpeg.readFile(final);
+        outputs.push({name:final,data});
+        setProgress((ci+1)/total*100);
       }
       if(!outputs.length)throw Error("Не удалось создать фрагменты.");
-      $("doneText").textContent=`Готово! Создано фрагментов: ${outputs.length} фрагментов.`;renderResults();show("done");
-    }catch(e){$("workErr").textContent=(e?.message||String(e))+" Возможно, устройству не хватает памяти или браузер не поддерживает нужный кодек."; $("workErr").hidden=false;$("retry").hidden=false;status("Ошибка обработки");show("work");}
+      $("doneText").textContent=`Готово! Создано фрагментов: ${outputs.length}.`;
+      renderResults();
+      show("done");
+    }catch(e){
+      $("workErr").textContent=(e?.message||String(e))+" Возможно, устройству не хватает памяти или браузер не поддерживает нужный кодек.";
+      $("workErr").hidden=false;
+      $("retry").hidden=false;
+      status("Ошибка обработки");
+      show("work");
+    }
   }
-  function renderResults(){const host=$("clips");host.innerHTML="";outputs.forEach(o=>{const d=document.createElement("div");d.className="clip";d.innerHTML=`<strong>${o.name}</strong> <span class="small">${fmtSize(o.data.length)}</span><br><button>Скачать</button>`;d.querySelector("button").onclick=()=>download(o.name,o.data);host.appendChild(d);});}
-  function download(name,data){const blob=new Blob([data],{type:"video/mp4"}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}
-  $("downloadZip").onclick=async()=>{const zip=new JSZip();outputs.forEach(o=>zip.file(o.name,o.data));const blob=await zip.generateAsync({type:"blob"});const url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="clips.zip";a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);};
+
+  function renderResults(){
+    const host=$("clips");
+    host.innerHTML="";
+    outputs.forEach(o=>{
+      const d=document.createElement("div");
+      d.className="clip";
+      d.innerHTML=`<strong>${o.name}</strong> <span class="small">${fmtSize(o.data.length)}</span><br><button>Скачать</button>`;
+      d.querySelector("button").onclick=()=>download(o.name,o.data);
+      host.appendChild(d);
+    });
+  }
+
+  function download(name,data){
+    const blob=new Blob([data],{type:"video/mp4"}),url=URL.createObjectURL(blob),a=document.createElement("a");
+    a.href=url;a.download=name;a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+  }
+
+  $("downloadZip").onclick=async()=>{
+    const zip=new JSZip();
+    outputs.forEach(o=>zip.file(o.name,o.data));
+    const blob=await zip.generateAsync({type:"blob"});
+    const url=URL.createObjectURL(blob),a=document.createElement("a");
+    a.href=url;a.download="clips.zip";a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+  };
+
   $("start").onclick=run;
 })();
 </script>
