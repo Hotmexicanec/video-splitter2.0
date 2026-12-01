@@ -70,6 +70,21 @@
   .pct { font-weight: 700; font-size: 1.4rem; }
   .ok { color: var(--ok); font-weight: 600; margin: 0 0 14px; }
   .err { color: var(--err); margin: 12px 0 0; }
+  .fflog {
+    margin-top: 12px;
+    background: #0e1017;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .78rem;
+    line-height: 1.4;
+    color: #d7def5;
+    max-height: 220px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
   .note { color: var(--muted); font-size: .85rem; margin-top: 18px; }
   [hidden] { display: none !important; }
 
@@ -125,6 +140,7 @@
     <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="barWrap"><i id="bar"></i></div>
     <div class="status" id="status">Подготовка…</div>
     <p class="err" id="workErr" hidden></p>
+    <pre class="fflog" id="fflog" hidden></pre>
     <button class="ghost" id="retry" hidden>Вернуться к настройкам</button>
   </section>
   <section class="panel" id="done" hidden>
@@ -146,11 +162,32 @@
   const MAX=2*1024*1024*1024-1;
   let file=null, ffmpeg=null, loaded=false, ads=[], adFiles=[], duration=0, outputs=[], running=false;
   let execChain=Promise.resolve();
+  let ffLogs=[];
 
   const fmtSize=b=>b>=1073741824?(b/1073741824).toFixed(2)+" ГБ":(b/1048576).toFixed(1)+" МБ";
   const setProgress=p=>{p=Math.max(0,Math.min(100,Math.round(p)));$("pct").textContent=p+"%";$("bar").style.width=p+"%";$("barWrap").setAttribute("aria-valuenow",p);};
   const status=t=>$("status").textContent=t;
   const yieldTick=()=>new Promise(r=>setTimeout(r,30));
+
+  function pushLog(line){
+    if(!line)return;
+    const clean=String(line).trim();
+    if(!clean)return;
+    ffLogs.push(clean);
+    if(ffLogs.length>60)ffLogs=ffLogs.slice(-60);
+  }
+
+  function renderLogOnError(){
+    const el=$("fflog");
+    if(!ffLogs.length){
+      el.hidden=true;
+      el.textContent="";
+      return;
+    }
+    el.textContent=ffLogs.slice(-25).join("
+");
+    el.hidden=false;
+  }
 
   function updateStartBtn(){
     const btn=$("start");
@@ -332,7 +369,10 @@
     if(typeof FFmpeg==="undefined")throw Error("Не удалось загрузить библиотеку FFmpeg с CDN. Проверьте интернет-соединение.");
     const {createFFmpeg}=FFmpeg;
     const f=createFFmpeg({
-      log:false,
+      log:true,
+      logger:({type,message})=>{
+        pushLog(`[${type}] ${message}`);
+      },
       corePath:"https://unpkg.com/@ffmpeg/core-st@0.11.1/dist/ffmpeg-core.js",
       mainName:"main"
     });
@@ -352,10 +392,12 @@
   function ffExec(...args){
     const task=execChain.then(async()=>{
       await yieldTick();
+      pushLog("$ ffmpeg " + args.join(" "));
       try{
         await ffmpeg.run(...args);
       }catch(e){
         const msg=String(e?.message||e||"");
+        pushLog("ERR: " + msg);
         if(/only run one command at a time/i.test(msg)){
           await resetCore();
           await yieldTick();
@@ -475,6 +517,9 @@
     if(running)return;
     if(!file){alert("Сначала выберите исходное видео.");return;}
     running=true;
+    ffLogs=[];
+    $("fflog").hidden=true;
+    $("fflog").textContent="";
     updateStartBtn();
     show("work");
     $("workErr").hidden=true;
@@ -622,7 +667,7 @@
               "-i",mediaName,"-i",current,
               "-filter_complex",
               `[0:v]setpts=PTS-STARTPTS,fps=30,format=yuv420p[v0];[0:a]asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a0];[1:v]setpts=PTS-STARTPTS,fps=30,format=yuv420p[v1];[1:a]asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa]`,
-              "-map","[outv]","-map","[outa]",
+              "-map","[outv]","-map","[a1]",
               "-c:v","libx264","-preset","ultrafast","-crf","23",
               "-c:a","aac","-b:a","128k",
               next
@@ -654,6 +699,7 @@
     }catch(e){
       $("workErr").textContent=(e?.message||String(e))+" Возможно, устройству не хватает памяти или браузер не поддерживает нужный кодек.";
       $("workErr").hidden=false;
+      renderLogOnError();
       $("retry").hidden=false;
       status("Ошибка обработки");
       show("work");
