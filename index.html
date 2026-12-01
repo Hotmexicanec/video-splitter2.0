@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="uk">
+<html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14161f">
-<title>Auto Video Splitter</title>
+<title>Видеонарезка с рекламными вставками</title>
 <style>
   :root {
     --bg: #14161f;
@@ -93,37 +93,37 @@
 </head>
 <body>
 <main>
-  <h1>Auto Video Splitter</h1>
-  <p class="sub">Нарізка та рекламні паузи з FFmpeg у браузері.</p>
+  <h1>Видеонарезка с рекламой</h1>
+  <p class="sub">Нарезка видео на фрагменты и рекламные вставки прямо в браузере.</p>
   <section class="panel" id="pick">
-    <label class="drop" id="drop"><strong>Обрати відео</strong>MP4, MOV, MKV, WebM, AVI та інші<input type="file" id="file" accept="video/*,.mkv,.mov,.mp4,.m4v,.webm,.avi,.ts"></label>
+    <label class="drop" id="drop"><strong>Выбрать исходное видео</strong>Форматы: MP4, MOV, MKV, WebM, AVI и другие<input type="file" id="file" accept="video/*,.mkv,.mov,.mp4,.m4v,.webm,.avi,.ts"></label>
     <p class="err" id="pickErr" hidden></p>
   </section>
-  <section class="panel" id="editor" hidden>
+  <section class="panel" id="editor">
     <div class="file"><span class="name" id="fname"></span><span class="size" id="fsize"></span></div>
-    <div class="small" id="durationInfo">Длительность: будет определена перед обработкой</div>
+    <div class="small" id="durationInfo">Длительность: определяется после выбора видео</div>
     <div class="settings">
       <label>Длительность фрагмента (сек.)<input id="segment" type="number" min="1" value="120"></label>
-      <label>Длительность рекламной паузы (сек.)<input id="adDuration" type="number" min="1" value="10"></label>
-      <label>Громкость рекламы (%)<input id="adVolume" type="number" min="0" max="200" value="100"></label>
-      <label>Режим рекламы<select id="adMode"><option value="full">Отдельный рекламный экран</option><option value="overlay">Баннер поверх видео</option></select></label>
+      <label>Длительность рекламной вставки (сек.)<input id="adDuration" type="number" min="1" value="10"></label>
+      <label>Громкость рекламного видео (%)<input id="adVolume" type="number" min="0" max="200" value="100"></label>
+      <label>Режим вставки<select id="adMode"><option value="full">Полноэкранная рекламная пауза</option><option value="overlay">Баннер поверх основного видео</option></select></label>
     </div>
-    <div class="inline"><label><input id="muteAds" type="checkbox"> Отключить рекламный звук</label></div>
+    <div class="inline"><label><input id="muteAds" type="checkbox"> Отключить звук рекламы</label></div>
     <h3>Рекламные вставки</h3>
-    <p class="small">Тайминги отсчитываются от начала каждого фрагмента. Вставка, расположенная за пределами короткого фрагмента, пропускается.</p>
-    <div id="ads"></div>
-    <button class="ghost" id="addAd">Добавить рекламную точку</button>
-    <h3>Таймлайн</h3><div class="timeline" id="timeline"></div>
+    <p class="small">Время указано от начала каждого фрагмента. Вставки за пределами короткого фрагмента пропускаются.</p>
+    <p class="small">Баннеры можно добавлять сразу, даже до выбора основного видео. Для каждого баннера задаются своё время и файл.</p><div id="ads"></div>
+    <button class="ghost" id="addAd">＋ Добавить баннер</button>
+    <h3>Шкала фрагмента</h3><div class="timeline" id="timeline"></div>
     <div class="small" id="timelineLabel"></div>
-    <button id="start">Начать обработку</button>
+    <button id="start" disabled>Сначала выберите исходное видео</button>
     <button class="ghost" id="change">Выбрать другое видео</button>
   </section>
   <section class="panel" id="work" hidden>
     <div class="pct" id="pct">0%</div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="barWrap"><i id="bar"></i></div>
     <div class="status" id="status">Подготовка…</div><p class="err" id="workErr" hidden></p><button class="ghost" id="retry" hidden>Вернуться к настройкам</button>
   </section>
-  <section class="panel" id="done" hidden><p class="ok" id="doneText"></p><div id="clips"></div><button id="downloadZip">Скачать ZIP</button><button class="ghost" id="again">Новое видео</button></section>
-  <p class="note">Рекламные паузы и хромакей требуют перекодирования, поэтому обработка может быть медленной и требовательной к памяти. Исходный файл не изменяется. Ограничение браузерной версии: файлы около 2 ГБ и большие наборы фрагментов могут не обработаться на мобильных устройствах.</p>
+  <section class="panel" id="done" hidden><p class="ok" id="doneText"></p><div id="clips"></div><button id="downloadZip">Скачать все фрагменты (ZIP)</button><button class="ghost" id="again">Новое видео</button></section>
+  <p class="note">Рекламные вставки требуют перекодирования, поэтому обработка может занять много времени и памяти. Исходный файл не изменяется. На телефонах большие видео могут не обработаться из-за ограничений браузера.</p>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd/ffmpeg.js"></script>
@@ -140,7 +140,7 @@
   const status=t=>$("status").textContent=t;
   function pick(f){$("pickErr").hidden=true;if(!f)return;
     if(!(f.type.startsWith("video/")||/\.(mp4|mov|mkv|m4v|webm|avi|ts|flv|wmv|mpg|mpeg|3gp)$/i.test(f.name))){$("pickErr").textContent="Выберите видеофайл."; $("pickErr").hidden=false;return;}
-    if(f.size>MAX){$("pickErr").textContent="Файл превышает 2 ГБ. Браузерная обработка ограничена."; $("pickErr").hidden=false;return;}
+    if(f.size>MAX){$("pickErr").textContent="Файл больше 2 ГБ. Браузерная обработка ограничена."; $("pickErr").hidden=false;return;}
     file=f;$("fname").textContent=f.name;$("fsize").textContent=fmtSize(f.size);
     const v=document.createElement("video");v.preload="metadata";v.src=URL.createObjectURL(f);
     v.onloadedmetadata=()=>{duration=v.duration;$("durationInfo").textContent="Длительность: "+duration.toFixed(1)+" сек.";URL.revokeObjectURL(v.src);};
@@ -152,12 +152,12 @@
   drop.addEventListener("drop",e=>pick(e.dataTransfer.files[0]));
   function renderAds(){const host=$("ads");host.innerHTML="";
     ads.forEach((a,i)=>{const row=document.createElement("div");row.className="banner-row";
-      row.innerHTML=`<div class="inline"><strong>Вставка ${i+1}</strong><label class="inline"><input type="checkbox" data-field="enabled" ${a.enabled?"checked":""}>Включена</label><button class="ghost" data-remove>Удалить</button></div>
-      <div class="settings"><label>Время в фрагменте (сек.)<input type="number" min="0" data-field="time" value="${a.time}"></label><label>Тип<select data-field="type"><option value="image">Баннер-изображение</option><option value="video">Рекламное видео</option></select></label></div>
-      <label>Файл (PNG/JPG/WEBP или MP4)<input type="file" data-file accept="image/png,image/jpeg,image/webp,video/mp4,video/*"></label>
-      <label class="inline"><input type="checkbox" data-field="key" ${a.key?"checked":""}>Удалить зелёный фон (Chroma Key)</label>
+      row.innerHTML=`<div class="inline"><strong>Баннер ${i+1}</strong><label class="inline"><input type="checkbox" data-field="enabled" ${a.enabled?"checked":""}>Включена</label><button class="ghost" data-remove>Удалить</button></div>
+      <div class="settings"><label>Момент вставки (сек.)<input type="number" min="0" data-field="time" value="${a.time}"></label><label>Тип рекламы<select data-field="type"><option value="image">Изображение</option><option value="video">Рекламное видео</option></select></label></div>
+      <label>Выбрать файл баннера (PNG/JPG/WEBP или MP4)<input type="file" data-file accept="image/png,image/jpeg,image/webp,video/mp4,video/*"></label>
+      <label class="inline"><input type="checkbox" data-field="key" ${a.key?"checked":""}>Удалить зелёный фон (хромакей)</label>
       <div class="settings"><label>Similarity<input type="number" step="0.01" min="0.01" max="1" data-field="similarity" value="${a.similarity}"></label><label>Edge softness / Blend<input type="number" step="0.01" min="0" max="1" data-field="blend" value="${a.blend}"></label></div>
-      <label>Аудио для статичного баннера<input type="file" data-audio accept="audio/*"></label><div class="small" data-info></div>`;
+      <label>Отдельный звук для изображения (необязательно)<input type="file" data-audio accept="audio/*"></label><div class="small" data-info></div>`;
       row.querySelectorAll("[data-field]").forEach(el=>{const field=el.dataset.field;el.addEventListener("change",()=>{a[field]=el.type==="checkbox"?el.checked:el.type==="number"?Number(el.value):el.value;drawTimeline();});});
       row.querySelector("[data-file]").addEventListener("change",e=>{adFiles[i]=adFiles[i]||{};adFiles[i].visual=e.target.files[0];a.type=e.target.files[0]?.type.startsWith("video/")?"video":"image";row.querySelector('[data-field="type"]').value=a.type;});
       row.querySelector("[data-audio]").addEventListener("change",e=>{adFiles[i]=adFiles[i]||{};adFiles[i].audio=e.target.files[0];});
@@ -167,23 +167,26 @@
   }
   function drawTimeline(){const t=$("timeline");t.innerHTML="";const seg=Number($("segment").value)||120;
     ads.forEach(a=>{if(!a.enabled||a.time>=seg)return;const m=document.createElement("div");m.className="marker";m.style.left=(a.time/seg*100)+"%";m.title=a.time+" sec";t.appendChild(m);});
-    $("timelineLabel").textContent="Шкала: 0–"+seg+" сек. Жёлтые отметки — рекламные паузы.";
+    $("timelineLabel").textContent="Шкала: 0–"+seg+" сек. Жёлтые отметки — места рекламных вставок.";
   }
   $("addAd").onclick=()=>{ads.push({time:Math.min(120,(Number($("segment").value)||120)-1),enabled:true,type:"image",key:false,similarity:.12,blend:.08});adFiles.push({});renderAds();};
   $("segment").oninput=drawTimeline;$("adDuration").oninput=drawTimeline;
   $("change").onclick=$("again").onclick=reset;
   $("retry").onclick=()=>show("editor");
   function reset(){file=null;ads=[];adFiles=[];outputs=[];$("file").value="";show("pick");}
-  async function blobURL(url,type){const r=await fetch(url);if(!r.ok)throw Error("Не загрузился компонент FFmpeg");return URL.createObjectURL(new Blob([await r.arrayBuffer()],{type}));}
-  async function ensure(){if(loaded)return;status("Загрузка FFmpeg…");
+  async function blobURL(url,type){const r=await fetch(url);if(!r.ok)throw Error("Не удалось загрузить компонент обработки видео");return URL.createObjectURL(new Blob([await r.arrayBuffer()],{type}));}
+  async function ensure(){if(loaded)return;status("Загрузка модуля обработки видео…");
     const base="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd",core="https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd";
-    const worker=await blobURL(base+"/814.ffmpeg.js","text/javascript");const f=new FFmpegWASM.FFmpeg();
-    await f.load({classWorkerURL:worker,coreURL:core+"/ffmpeg-core.js",wasmURL:core+"/ffmpeg-core.wasm"});ffmpeg=f;loaded=true;
+    const worker=await blobURL(base+"/814.ffmpeg.js","text/javascript");
+    const coreJs=await blobURL(core+"/ffmpeg-core.js","text/javascript");
+    const wasm=await blobURL(core+"/ffmpeg-core.wasm","application/wasm");
+    const f=new FFmpegWASM.FFmpeg();
+    await f.load({classWorkerURL:worker,coreURL:coreJs,wasmURL:wasm});ffmpeg=f;loaded=true;
   }
   function safeName(n){return n.replace(/[\\/:*?"<>|]+/g,"_");}
   function esc(s){return s.replace(/'/g,"'\\''");}
-  async function run(){show("work");$("workErr").hidden=true;setProgress(0);outputs=[];
-    try{await ensure();status("Загрузка исходного файла в обработчик…");await ffmpeg.writeFile("source.mp4",new Uint8Array(await file.arrayBuffer()));
+  async function run(){if(!file){alert("Сначала выберите исходное видео.");return;}show("work");$("workErr").hidden=true;setProgress(0);outputs=[];
+    try{await ensure();status("Загрузка исходного видео…");await ffmpeg.writeFile("source.mp4",new Uint8Array(await file.arrayBuffer()));
       const seg=Number($("segment").value);if(!seg||seg<1)throw Error("Длительность фрагмента должна быть не меньше 1 секунды.");
       const total=duration?Math.ceil(duration/seg):1;
       for(let ci=0;ci<total;ci++){
@@ -230,7 +233,7 @@
         const data=await ffmpeg.readFile(final);outputs.push({name:final,data});setProgress((ci+1)/total*100);
       }
       if(!outputs.length)throw Error("Не удалось создать фрагменты.");
-      $("doneText").textContent=`Готово: ${outputs.length} фрагментов.`;renderResults();show("done");
+      $("doneText").textContent=`Готово! Создано фрагментов: ${outputs.length} фрагментов.`;renderResults();show("done");
     }catch(e){$("workErr").textContent=(e?.message||String(e))+" Возможно, устройству не хватает памяти или браузер не поддерживает нужный кодек."; $("workErr").hidden=false;$("retry").hidden=false;status("Ошибка обработки");show("work");}
   }
   function renderResults(){const host=$("clips");host.innerHTML="";outputs.forEach(o=>{const d=document.createElement("div");d.className="clip";d.innerHTML=`<strong>${o.name}</strong> <span class="small">${fmtSize(o.data.length)}</span><br><button>Скачать</button>`;d.querySelector("button").onclick=()=>download(o.name,o.data);host.appendChild(d);});}
