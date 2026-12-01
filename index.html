@@ -89,7 +89,6 @@
   .inline { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .inline input[type=checkbox] { position:static; opacity:1; width:auto; }
   @media(max-width:480px){ .settings {grid-template-columns:1fr;} }
-
 </style>
 </head>
 <body>
@@ -112,23 +111,32 @@
     <div class="inline"><label><input id="muteAds" type="checkbox"> Отключить звук рекламы</label></div>
     <h3>Рекламные вставки</h3>
     <p class="small">Время указано от начала каждого фрагмента. Вставки за пределами короткого фрагмента пропускаются.</p>
-    <p class="small">Баннеры можно добавлять сразу, даже до выбора основного видео. Для каждого баннера задаются своё время и файл.</p><div id="ads"></div>
+    <p class="small">Баннеры можно добавлять сразу, даже до выбора основного видео. Для каждого баннера задаются своё время и файл.</p>
+    <div id="ads"></div>
     <button class="ghost" id="addAd">＋ Добавить баннер</button>
-    <h3>Шкала фрагмента</h3><div class="timeline" id="timeline"></div>
+    <h3>Шкала фрагмента</h3>
+    <div class="timeline" id="timeline"></div>
     <div class="small" id="timelineLabel"></div>
     <button id="start" disabled>Сначала выберите исходное видео</button>
     <button class="ghost" id="change">Выбрать другое видео</button>
   </section>
   <section class="panel" id="work" hidden>
-    <div class="pct" id="pct">0%</div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="barWrap"><i id="bar"></i></div>
-    <div class="status" id="status">Подготовка…</div><p class="err" id="workErr" hidden></p><button class="ghost" id="retry" hidden>Вернуться к настройкам</button>
+    <div class="pct" id="pct">0%</div>
+    <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="barWrap"><i id="bar"></i></div>
+    <div class="status" id="status">Подготовка…</div>
+    <p class="err" id="workErr" hidden></p>
+    <button class="ghost" id="retry" hidden>Вернуться к настройкам</button>
   </section>
-  <section class="panel" id="done" hidden><p class="ok" id="doneText"></p><div id="clips"></div><button id="downloadZip">Скачать все фрагменты (ZIP)</button><button class="ghost" id="again">Новое видео</button></section>
+  <section class="panel" id="done" hidden>
+    <p class="ok" id="doneText"></p>
+    <div id="clips"></div>
+    <button id="downloadZip">Скачать все фрагменты (ZIP)</button>
+    <button class="ghost" id="again">Новое видео</button>
+  </section>
   <p class="note">Рекламные вставки требуют перекодирования, поэтому обработка может занять много времени и памяти. Исходный файл не изменяется. На телефонах большие видео могут не обработаться из-за ограничений браузера.</p>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.6/dist/umd/ffmpeg.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/umd/index.js"></script>
+<script src="https://unpkg.com/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
 <script>
 (() => {
@@ -291,15 +299,15 @@
 
   async function ensure(){
     if(loaded)return;
-    status("Загрузка модуля обработки видео…");
-    const {FFmpeg}=FFmpegWASM;
-    const {toBlobURL}=FFmpegUtil;
-    const coreBase="https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd";
-    const f=new FFmpeg();
-    await f.load({
-      coreURL:await toBlobURL(`${coreBase}/ffmpeg-core.js`,"text/javascript"),
-      wasmURL:await toBlobURL(`${coreBase}/ffmpeg-core.wasm`,"application/wasm")
+    status("Загрузка модуля обработки видео (однопоточный режим)…");
+    if(typeof FFmpeg==="undefined")throw Error("Не удалось загрузить библиотеку FFmpeg с CDN. Проверьте интернет-соединение.");
+    const {createFFmpeg}=FFmpeg;
+    const f=createFFmpeg({
+      log:false,
+      corePath:"https://unpkg.com/@ffmpeg/core-st@0.11.1/dist/ffmpeg-core.js",
+      mainName:"main"
     });
+    await f.load();
     ffmpeg=f;
     loaded=true;
   }
@@ -314,7 +322,7 @@
     try{
       await ensure();
       status("Загрузка исходного видео…");
-      await ffmpeg.writeFile("source.mp4",new Uint8Array(await file.arrayBuffer()));
+      ffmpeg.FS("writeFile","source.mp4",new Uint8Array(await file.arrayBuffer()));
       const seg=Number($("segment").value);
       if(!seg||seg<1)throw Error("Длительность фрагмента должна быть не меньше 1 секунды.");
       const total=duration?Math.ceil(duration/seg):1;
@@ -325,7 +333,7 @@
         status(`Обработка фрагмента ${ci+1} из ${total}…`);
         setProgress(ci/total*100);
         const raw=`raw_${ci}.mp4`;
-        await ffmpeg.exec(["-ss",String(start),"-i","source.mp4","-t",String(clipLen),"-map","0:v:0","-map","0:a?","-c","copy",raw]);
+        await ffmpeg.run("-ss",String(start),"-i","source.mp4","-t",String(clipLen),"-map","0:v:0","-map","0:a?","-c","copy",raw);
         let current=raw;
         let offset=0;
         const valid=ads.filter(a=>a.enabled&&a.time<clipLen).sort((a,b)=>a.time-b.time);
@@ -334,18 +342,18 @@
           if(!visual)continue;
           const adLen=Number($("adDuration").value)||10,volume=(Number($("adVolume").value)||0)/100;
           const mediaName=`admedia_${ci}_${ai}.mp4`;
-          if(visual.type.startsWith("video/"))await ffmpeg.writeFile(mediaName,new Uint8Array(await visual.arrayBuffer()));
+          if(visual.type.startsWith("video/"))ffmpeg.FS("writeFile",mediaName,new Uint8Array(await visual.arrayBuffer()));
           else {
             const ext=(visual.name.split(".").pop()||"png").toLowerCase();
             const bn=`banner_${ci}_${ai}.${ext}`;
-            await ffmpeg.writeFile(bn,new Uint8Array(await visual.arrayBuffer()));
+            ffmpeg.FS("writeFile",bn,new Uint8Array(await visual.arrayBuffer()));
             if(audio){
               const ae=(audio.name.split(".").pop()||"wav").toLowerCase();
               const an=`adaudio_${ci}_${ai}.${ae}`;
-              await ffmpeg.writeFile(an,new Uint8Array(await audio.arrayBuffer()));
-              await ffmpeg.exec(["-loop","1","-i",bn,"-i",an,"-t",String(adLen),"-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",mediaName]);
+              ffmpeg.FS("writeFile",an,new Uint8Array(await audio.arrayBuffer()));
+              await ffmpeg.run("-loop","1","-i",bn,"-i",an,"-t",String(adLen),"-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",mediaName);
             }
-            else await ffmpeg.exec(["-loop","1","-i",bn,"-t",String(adLen),"-f","lavfi","-i","anullsrc=channel_layout=stereo:sample_rate=44100","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",mediaName]);
+            else await ffmpeg.run("-loop","1","-i",bn,"-t",String(adLen),"-f","lavfi","-i","anullsrc=channel_layout=stereo:sample_rate=44100","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",mediaName);
           }
           const next=`assembled_${ci}_${ai}.mp4`;
           const pauseAt=ad.time-offset;
@@ -353,9 +361,9 @@
           if($("adMode").value==="overlay"&&visual.type.startsWith("image/")){
             const ext=(visual.name.split(".").pop()||"png").toLowerCase();
             const bn=`banner_overlay_${ci}_${ai}.${ext}`;
-            await ffmpeg.writeFile(bn,new Uint8Array(await visual.arrayBuffer()));
+            ffmpeg.FS("writeFile",bn,new Uint8Array(await visual.arrayBuffer()));
             const graph=`[0:v][1:v]overlay=(W-w)/2:(H-h)/2:enable='between(t,${ad.time},${ad.time+adLen})'[v];[0:a]volume=1[a]`;
-            await ffmpeg.exec(["-i",current,"-loop","1","-i",bn,"-filter_complex",graph,"-map","[v]","-map","[a]","-t",String(clipLen),"-c:v","libx264","-c:a","aac",next]);
+            await ffmpeg.run("-i",current,"-loop","1","-i",bn,"-filter_complex",graph,"-map","[v]","-map","[a]","-t",String(clipLen),"-c:v","libx264","-c:a","aac",next);
             current=next;
             continue;
           }
@@ -366,14 +374,14 @@
             filter+=`[0:v]trim=${ad.time}:${clipLen},setpts=PTS-STARTPTS[v2];[0:a]atrim=${ad.time}:${clipLen},asetpts=PTS-STARTPTS[a2];[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[outv][outa]`;
           }
           else filter+=`[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa]`;
-          await ffmpeg.exec([...inputs,"-filter_complex",filter,"-map","[outv]","-map","[outa]","-c:v","libx264","-preset","ultrafast","-crf","23","-c:a","aac",next]);
+          await ffmpeg.run(...inputs,"-filter_complex",filter,"-map","[outv]","-map","[outa]","-c:v","libx264","-preset","ultrafast","-crf","23","-c:a","aac",next);
           current=next;
           offset=ad.time+adLen;
         }
         const final=`clip_${String(ci+1).padStart(3,"0")}.mp4`;
-        if(current!==raw)await ffmpeg.exec(["-i",current,"-c","copy",final]);
-        else await ffmpeg.exec(["-i",raw,"-c","copy",final]);
-        const data=await ffmpeg.readFile(final);
+        if(current!==raw)await ffmpeg.run("-i",current,"-c","copy",final);
+        else await ffmpeg.run("-i",raw,"-c","copy",final);
+        const data=ffmpeg.FS("readFile",final);
         outputs.push({name:final,data});
         setProgress((ci+1)/total*100);
       }
