@@ -144,13 +144,21 @@
   const panels=["pick","editor","work","done"];
   const show=n=>panels.forEach(p=>($(p).hidden=p!==n));
   const MAX=2*1024*1024*1024-1;
-  let file=null, ffmpeg=null, loaded=false, ads=[], adFiles=[], duration=0, outputs=[];
+  let file=null, ffmpeg=null, loaded=false, ads=[], adFiles=[], duration=0, outputs=[], running=false;
+  let execChain=Promise.resolve();
+
   const fmtSize=b=>b>=1073741824?(b/1073741824).toFixed(2)+" ГБ":(b/1048576).toFixed(1)+" МБ";
   const setProgress=p=>{p=Math.max(0,Math.min(100,Math.round(p)));$("pct").textContent=p+"%";$("bar").style.width=p+"%";$("barWrap").setAttribute("aria-valuenow",p);};
   const status=t=>$("status").textContent=t;
+  const yieldTick=()=>new Promise(r=>setTimeout(r,20));
 
   function updateStartBtn(){
     const btn=$("start");
+    if(running){
+      btn.disabled=true;
+      btn.textContent="Идёт обработка…";
+      return;
+    }
     if(file){
       btn.disabled=false;
       btn.textContent="Начать обработку";
@@ -286,6 +294,7 @@
   $("retry").onclick=()=>show("editor");
 
   function reset(){
+    if(running)return;
     file=null;
     ads=[];
     adFiles=[];
@@ -311,6 +320,12 @@
     }
   }
 
+  function safeUnlink(name){
+    try{
+      if(fileExists(name))ffmpeg.FS("unlink",name);
+    }catch(_){}
+  }
+
   async function ensure(){
     if(loaded)return;
     status("Загрузка модуля обработки видео (однопоточный режим)…");
@@ -326,12 +341,19 @@
     loaded=true;
   }
 
-  async function ffExec(...args){
-    try{
-      await ffmpeg.run(...args);
-    }catch(e){
-      if(!isNormalExit(e))throw e;
-    }
+  function ffExec(...args){
+    const task=execChain.then(async()=>{
+      await yieldTick();
+      try{
+        await ffmpeg.run(...args);
+      }catch(e){
+        if(!isNormalExit(e))throw e;
+      }finally{
+        await yieldTick();
+      }
+    });
+    execChain=task.catch(()=>{});
+    return task;
   }
 
   async function normalizeClip(inFile,outFile,targetDur){
@@ -392,6 +414,7 @@
           mediaName
         );
       }
+      safeUnlink(rawAd);
       return;
     }
 
@@ -412,6 +435,7 @@
         "-c:a","aac","-b:a","128k",
         mediaName
       );
+      safeUnlink(an);
     }else{
       await ffExec(
         "-loop","1","-i",bn,
@@ -425,10 +449,14 @@
         mediaName
       );
     }
+    safeUnlink(bn);
   }
 
   async function run(){
+    if(running)return;
     if(!file){alert("Сначала выберите исходное видео.");return;}
+    running=true;
+    updateStartBtn();
     show("work");
     $("workErr").hidden=true;
     $("retry").hidden=true;
@@ -437,6 +465,7 @@
     try{
       await ensure();
       status("Загрузка исходного видео…");
+      safeUnlink("source.mp4");
       ffmpeg.FS("writeFile","source.mp4",new Uint8Array(await file.arrayBuffer()));
       const seg=Number($("segment").value);
       if(!seg||seg<1)throw Error("Длительность фрагмента должна быть не меньше 1 секунды.");
@@ -450,6 +479,7 @@
         setProgress(ci/total*100);
 
         const raw=`raw_${ci}.mp4`;
+        safeUnlink(raw);
         await ffExec("-ss",String(start),"-i","source.mp4","-t",String(clipLen),"-map","0:v:0","-map","0:a?","-c","copy",raw);
         if(!fileExists(raw)){
           await ffExec("-ss",String(start),"-i","source.mp4","-t",String(clipLen),"-map","0:v:0","-c:v","libx264","-preset","ultrafast","-crf","23",raw);
@@ -464,19 +494,24 @@
             return Boolean(adFiles[idx]?.visual);
           });
 
+        const final=`clip_${String(ci+1).padStart(3,"0")}.mp4`;
+        safeUnlink(final);
+
         if(!valid.length){
-          const final=`clip_${String(ci+1).padStart(3,"0")}.mp4`;
           await ffExec("-i",raw,"-c","copy",final);
           if(!fileExists(final))throw Error(`Не удалось сохранить фрагмент ${ci+1}.`);
           const data=ffmpeg.FS("readFile",final);
           if(!data||!data.length)throw Error(`Пустой выходной файл для фрагмента ${ci+1}.`);
           outputs.push({name:final,data});
+          safeUnlink(raw);
           setProgress((ci+1)/total*100);
           continue;
         }
 
         const normMain=`norm_${ci}.mp4`;
+        safeUnlink(normMain);
         await normalizeClip(raw,normMain,clipLen);
+        safeUnlink(raw);
         if(!fileExists(normMain))throw Error(`Не удалось подготовить видеопоток фрагмента ${ci+1}.`);
 
         const adLen=Number($("adDuration").value)||10;
@@ -486,6 +521,7 @@
         let current=normMain;
         let currentDur=clipLen;
         let timeShift=0;
+        const tempFiles=[normMain];
 
         for(let ai=0;ai<valid.length;ai++){
           const ad=valid[ai];
@@ -504,6 +540,7 @@
             ffmpeg.FS("writeFile",bn,new Uint8Array(await visual.arrayBuffer()));
             const ovDur=Math.min(adLen,Math.max(0.1,currentDur-effectiveTime));
             const next=`ov_${ci}_${ai}.mp4`;
+            safeUnlink(next);
             await ffExec(
               "-i",current,
               "-loop","1","-i",bn,
@@ -515,20 +552,25 @@
               "-c:a","aac","-b:a","128k",
               next
             );
+            safeUnlink(bn);
             if(fileExists(next)){
+              tempFiles.push(next);
               current=next;
             }
             continue;
           }
 
           const mediaName=`admedia_${ci}_${ai}.mp4`;
+          safeUnlink(mediaName);
           await buildAdMedia(ad,visual,audio,adLen,volume,mediaName,ci,ai);
           if(!fileExists(mediaName))throw Error(`Не удалось подготовить рекламную вставку ${ai+1} во фрагменте ${ci+1}.`);
+          tempFiles.push(mediaName);
 
           const headDur=Math.min(effectiveTime,currentDur);
           const tailStart=effectiveTime;
           const tailDur=Math.max(0,currentDur-tailStart);
           const next=`assembled_${ci}_${ai}.mp4`;
+          safeUnlink(next);
 
           if(headDur>0.05&&tailDur>0.05){
             await ffExec(
@@ -555,7 +597,7 @@
               "-i",mediaName,"-i",current,
               "-filter_complex",
               `[0:v]setpts=PTS-STARTPTS,fps=30,format=yuv420p[v0];[0:a]asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a0];[1:v]setpts=PTS-STARTPTS,fps=30,format=yuv420p[v1];[1:a]asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa]`,
-              "-map","[outv]","-map","[outa]",
+              "-map","[outv]","-map","[a1]",
               "-c:v","libx264","-preset","ultrafast","-crf","23",
               "-c:a","aac","-b:a","128k",
               next
@@ -563,20 +605,22 @@
           }
 
           if(!fileExists(next))throw Error(`Не удалось склеить видео с баннером ${ai+1} во фрагменте ${ci+1}.`);
+          tempFiles.push(next);
           current=next;
           currentDur+=adLen;
           timeShift+=adLen;
         }
 
-        const final=`clip_${String(ci+1).padStart(3,"0")}.mp4`;
         await ffExec("-i",current,"-c:v","libx264","-preset","ultrafast","-crf","23","-c:a","aac","-b:a","128k",final);
         if(!fileExists(final))throw Error(`Не удалось сформировать финальный файл фрагмента ${ci+1}.`);
         const data=ffmpeg.FS("readFile",final);
         if(!data||!data.length)throw Error(`Пустой выходной файл для фрагмента ${ci+1}.`);
         outputs.push({name:final,data});
+        tempFiles.forEach(safeUnlink);
         setProgress((ci+1)/total*100);
       }
 
+      safeUnlink("source.mp4");
       if(!outputs.length)throw Error("Не удалось создать фрагменты.");
       $("doneText").textContent=`Готово! Создано фрагментов: ${outputs.length}.`;
       renderResults();
@@ -587,6 +631,9 @@
       $("retry").hidden=false;
       status("Ошибка обработки");
       show("work");
+    }finally{
+      running=false;
+      updateStartBtn();
     }
   }
 
