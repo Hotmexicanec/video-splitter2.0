@@ -150,7 +150,7 @@
   const fmtSize=b=>b>=1073741824?(b/1073741824).toFixed(2)+" ГБ":(b/1048576).toFixed(1)+" МБ";
   const setProgress=p=>{p=Math.max(0,Math.min(100,Math.round(p)));$("pct").textContent=p+"%";$("bar").style.width=p+"%";$("barWrap").setAttribute("aria-valuenow",p);};
   const status=t=>$("status").textContent=t;
-  const yieldTick=()=>new Promise(r=>setTimeout(r,20));
+  const yieldTick=()=>new Promise(r=>setTimeout(r,30));
 
   function updateStartBtn(){
     const btn=$("start");
@@ -327,7 +327,7 @@
   }
 
   async function ensure(){
-    if(loaded)return;
+    if(loaded&&ffmpeg)return;
     status("Загрузка модуля обработки видео (однопоточный режим)…");
     if(typeof FFmpeg==="undefined")throw Error("Не удалось загрузить библиотеку FFmpeg с CDN. Проверьте интернет-соединение.");
     const {createFFmpeg}=FFmpeg;
@@ -339,6 +339,14 @@
     await f.load();
     ffmpeg=f;
     loaded=true;
+    execChain=Promise.resolve();
+  }
+
+  async function resetCore(){
+    loaded=false;
+    ffmpeg=null;
+    execChain=Promise.resolve();
+    await ensure();
   }
 
   function ffExec(...args){
@@ -347,6 +355,17 @@
       try{
         await ffmpeg.run(...args);
       }catch(e){
+        const msg=String(e?.message||e||"");
+        if(/only run one command at a time/i.test(msg)){
+          await resetCore();
+          await yieldTick();
+          try{
+            await ffmpeg.run(...args);
+          }catch(e2){
+            if(!isNormalExit(e2))throw e2;
+          }
+          return;
+        }
         if(!isNormalExit(e))throw e;
       }finally{
         await yieldTick();
@@ -465,13 +484,17 @@
     try{
       await ensure();
       status("Загрузка исходного видео…");
+      const srcBytes=new Uint8Array(await file.arrayBuffer());
       safeUnlink("source.mp4");
-      ffmpeg.FS("writeFile","source.mp4",new Uint8Array(await file.arrayBuffer()));
+      ffmpeg.FS("writeFile","source.mp4",srcBytes);
       const seg=Number($("segment").value);
       if(!seg||seg<1)throw Error("Длительность фрагмента должна быть не меньше 1 секунды.");
       const total=duration?Math.ceil(duration/seg):1;
 
       for(let ci=0;ci<total;ci++){
+        if(!fileExists("source.mp4")){
+          ffmpeg.FS("writeFile","source.mp4",srcBytes);
+        }
         const start=ci*seg;
         const clipLen=duration?Math.min(seg,duration-start):seg;
         if(clipLen<=0)break;
@@ -482,6 +505,7 @@
         safeUnlink(raw);
         await ffExec("-ss",String(start),"-i","source.mp4","-t",String(clipLen),"-map","0:v:0","-map","0:a?","-c","copy",raw);
         if(!fileExists(raw)){
+          if(!fileExists("source.mp4"))ffmpeg.FS("writeFile","source.mp4",srcBytes);
           await ffExec("-ss",String(start),"-i","source.mp4","-t",String(clipLen),"-map","0:v:0","-c:v","libx264","-preset","ultrafast","-crf","23",raw);
         }
         if(!fileExists(raw))throw Error(`Не удалось нарезать исходный фрагмент ${ci+1}.`);
@@ -502,8 +526,9 @@
           if(!fileExists(final))throw Error(`Не удалось сохранить фрагмент ${ci+1}.`);
           const data=ffmpeg.FS("readFile",final);
           if(!data||!data.length)throw Error(`Пустой выходной файл для фрагмента ${ci+1}.`);
-          outputs.push({name:final,data});
+          outputs.push({name:final,data:new Uint8Array(data).slice()});
           safeUnlink(raw);
+          safeUnlink(final);
           setProgress((ci+1)/total*100);
           continue;
         }
@@ -597,7 +622,7 @@
               "-i",mediaName,"-i",current,
               "-filter_complex",
               `[0:v]setpts=PTS-STARTPTS,fps=30,format=yuv420p[v0];[0:a]asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a0];[1:v]setpts=PTS-STARTPTS,fps=30,format=yuv420p[v1];[1:a]asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a1];[v0][a0][v1][a1]concat=n=2:v=1:a=1[outv][outa]`,
-              "-map","[outv]","-map","[a1]",
+              "-map","[outv]","-map","[outa]",
               "-c:v","libx264","-preset","ultrafast","-crf","23",
               "-c:a","aac","-b:a","128k",
               next
@@ -615,8 +640,9 @@
         if(!fileExists(final))throw Error(`Не удалось сформировать финальный файл фрагмента ${ci+1}.`);
         const data=ffmpeg.FS("readFile",final);
         if(!data||!data.length)throw Error(`Пустой выходной файл для фрагмента ${ci+1}.`);
-        outputs.push({name:final,data});
+        outputs.push({name:final,data:new Uint8Array(data).slice()});
         tempFiles.forEach(safeUnlink);
+        safeUnlink(final);
         setProgress((ci+1)/total*100);
       }
 
