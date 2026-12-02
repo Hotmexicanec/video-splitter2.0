@@ -163,6 +163,9 @@
   let file=null, ffmpeg=null, loaded=false, ads=[], adFiles=[], duration=0, outputs=[], running=false;
   let execChain=Promise.resolve();
   let ffLogs=[];
+  let probeLines=null;
+  let curStep="";
+  const step=s=>{curStep=s;};
 
   const fmtSize=b=>b>=1073741824?(b/1073741824).toFixed(2)+" ГБ":(b/1048576).toFixed(1)+" МБ";
   const setProgress=p=>{p=Math.max(0,Math.min(100,Math.round(p)));$("pct").textContent=p+"%";$("bar").style.width=p+"%";$("barWrap").setAttribute("aria-valuenow",p);};
@@ -184,8 +187,7 @@
       el.textContent="";
       return;
     }
-    el.textContent=ffLogs.slice(-25).join("
-");
+    el.textContent=ffLogs.slice(-25).join(String.fromCharCode(10));
     el.hidden=false;
   }
 
@@ -372,6 +374,7 @@
       log:true,
       logger:({type,message})=>{
         pushLog(`[${type}] ${message}`);
+        if(probeLines)probeLines.push(String(message));
       },
       corePath:"https://unpkg.com/@ffmpeg/core-st@0.11.1/dist/ffmpeg-core.js",
       mainName:"main"
@@ -380,6 +383,20 @@
     ffmpeg=f;
     loaded=true;
     execChain=Promise.resolve();
+  }
+
+  async function putSource(){
+    safeUnlink("source.mp4");
+    ffmpeg.FS("writeFile","source.mp4",new Uint8Array(await file.arrayBuffer()));
+  }
+
+  function explainError(e){
+    const raw=String(e?.message||e||"");
+    const bad=[...ffLogs].reverse().find(l=>/error|invalid|no such|unknown|unsupported|matches no|not found|could not|cannot/i.test(l)&&!/^\$ /.test(l)&&!/^ERR:/.test(l));
+    let msg="Ошибка"+(curStep?` на шаге «${curStep}»`:"")+": "+raw+".";
+    if(bad)msg+=" Причина от FFmpeg: "+bad.replace(/^\[[^\]]*\]\s*/,"")+".";
+    if(/memory|abort|out of|enlarge|alloc/i.test(raw+(bad||"")))msg+=" Не хватает памяти: попробуйте видео поменьше или закройте другие вкладки.";
+    return msg;
   }
 
   async function resetCore(){
@@ -417,100 +434,98 @@
     return task;
   }
 
+  const VF="scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p";
+  const AF="aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo";
+  const ENC=["-c:v","libx264","-preset","ultrafast","-crf","23","-c:a","aac","-b:a","128k"];
+  const SILENCE=["-f","lavfi","-i","anullsrc=channel_layout=stereo:sample_rate=44100"];
+  const clamp=(v,lo,hi,def)=>{v=Number(v);return Number.isFinite(v)?Math.min(hi,Math.max(lo,v)):def;};
+
+  // Читает параметры файла (длительность, наличие звука) без ошибок: декодирует 0.1 с в «null».
+  async function probe(name){
+    probeLines=[];
+    let text="";
+    try{ await ffExec("-i",name,"-t","0.1","-f","null","-"); }
+    finally{ text=probeLines.join("\n"); probeLines=null; }
+    const dm=text.match(/Duration:\s*(\d+):(\d+):(\d+\.?\d*)/);
+    return {
+      hasAudio:/Stream #\d+:\d+.*Audio:/.test(text),
+      duration:dm?(+dm[1])*3600+(+dm[2])*60+parseFloat(dm[3]):0,
+      copySafe:/Video: (h264|hevc|mpeg4)/.test(text)&&(!/Audio:/.test(text)||/Audio: (aac|mp3|ac3)/.test(text))
+    };
+  }
+
   async function normalizeClip(inFile,outFile,targetDur){
-    const durOpt=targetDur?["-t",String(targetDur)]:[];
-    await ffExec(
-      "-i",inFile,
-      "-f","lavfi","-i","anullsrc=channel_layout=stereo:sample_rate=44100",
-      ...durOpt,
-      "-filter_complex",
-      "[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v];[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a0];[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]",
-      "-map","[v]","-map","[a]",
-      "-c:v","libx264","-preset","ultrafast","-crf","23",
-      "-c:a","aac","-b:a","128k",
-      outFile
-    );
-    if(!fileExists(outFile)){
-      await ffExec(
-        "-i",inFile,
-        "-f","lavfi","-i","anullsrc=channel_layout=stereo:sample_rate=44100",
-        ...durOpt,
-        "-filter_complex",
-        "[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v];[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]",
-        "-map","[v]","-map","[a]",
-        "-c:v","libx264","-preset","ultrafast","-crf","23",
-        "-c:a","aac","-b:a","128k",
-        outFile
-      );
+    step("подготовка основного видео");
+    const info=await probe(inFile);
+    if(info.hasAudio){
+      // звук оригинала сохраняется как есть (apad только дополняет тишиной до конца)
+      await ffExec("-i",inFile,"-t",String(targetDur),
+        "-filter_complex",`[0:v]${VF}[v];[0:a]${AF},apad[a]`,
+        "-map","[v]","-map","[a]",...ENC,outFile);
+    }else{
+      await ffExec("-i",inFile,...SILENCE,"-t",String(targetDur),
+        "-filter_complex",`[0:v]${VF}[v];[1:a]${AF}[a]`,
+        "-map","[v]","-map","[a]",...ENC,outFile);
     }
   }
 
+  // Для статичного баннера: при включённом хромакее делает PNG с прозрачностью.
+  async function prepBanner(visual,ad,tag){
+    const ext=(visual.name.split(".").pop()||"png").toLowerCase();
+    const bn=`banner_${tag}.${ext}`;
+    ffmpeg.FS("writeFile",bn,new Uint8Array(await visual.arrayBuffer()));
+    if(!ad.key)return bn;
+    step("удаление зелёного фона баннера");
+    const sim=clamp(ad.similarity,0.01,1,0.12), bl=clamp(ad.blend,0,1,0.08);
+    const keyed=`keyed_${tag}.png`;
+    safeUnlink(keyed);
+    await ffExec("-i",bn,"-vf",`chromakey=color=0x00FF00:similarity=${sim}:blend=${bl},format=rgba`,"-frames:v","1",keyed);
+    safeUnlink(bn);
+    if(!fileExists(keyed))throw Error("Не удалось убрать зелёный фон баннера.");
+    return keyed;
+  }
+
+  // Возвращает реальную длительность готовой вставки (сек.)
   async function buildAdMedia(ad,visual,audio,adLen,volume,mediaName,ci,ai){
-    const muted=$("muteAds").checked;
-    const effVol=muted?0:volume;
+    const effVol=$("muteAds").checked?0:volume;
     if(visual.type.startsWith("video/")){
+      step("подготовка рекламного видео");
       const rawAd=`raw_ad_${ci}_${ai}.mp4`;
       ffmpeg.FS("writeFile",rawAd,new Uint8Array(await visual.arrayBuffer()));
-      await ffExec(
-        "-i",rawAd,
-        "-f","lavfi","-i","anullsrc=channel_layout=stereo:sample_rate=44100",
-        "-t",String(adLen),
-        "-filter_complex",
-        `[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v];[0:a]volume=${effVol},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a0];[1:a]volume=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`,
-        "-map","[v]","-map","[a]",
-        "-c:v","libx264","-preset","ultrafast","-crf","23",
-        "-c:a","aac","-b:a","128k",
-        mediaName
-      );
-      if(!fileExists(mediaName)){
-        await ffExec(
-          "-i",rawAd,
-          "-f","lavfi","-i","anullsrc=channel_layout=stereo:sample_rate=44100",
-          "-t",String(adLen),
-          "-filter_complex",
-          `[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v];[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`,
-          "-map","[v]","-map","[a]",
-          "-c:v","libx264","-preset","ultrafast","-crf","23",
-          "-c:a","aac","-b:a","128k",
-          mediaName
-        );
+      const info=await probe(rawAd);
+      const len=info.duration>0?Math.min(adLen,info.duration):adLen;
+      if(info.hasAudio){
+        await ffExec("-i",rawAd,"-t",String(len),
+          "-filter_complex",`[0:v]${VF}[v];[0:a]volume=${effVol},${AF},apad[a]`,
+          "-map","[v]","-map","[a]",...ENC,mediaName);
+      }else{
+        await ffExec("-i",rawAd,...SILENCE,"-t",String(len),
+          "-filter_complex",`[0:v]${VF}[v];[1:a]${AF}[a]`,
+          "-map","[v]","-map","[a]",...ENC,mediaName);
       }
       safeUnlink(rawAd);
-      return;
+      return len;
     }
 
-    const ext=(visual.name.split(".").pop()||"png").toLowerCase();
-    const bn=`banner_${ci}_${ai}.${ext}`;
-    ffmpeg.FS("writeFile",bn,new Uint8Array(await visual.arrayBuffer()));
+    // статичное изображение на чёрном полноэкранном кадре (прозрачность сохраняется)
+    const bn=await prepBanner(visual,ad,`${ci}_${ai}`);
+    step("подготовка рекламной вставки");
+    const VG=`[0:v]scale=1280:720:force_original_aspect_ratio=decrease,format=rgba[fg];color=c=black:s=1280x720:r=30,format=rgba[bg];[bg][fg]overlay=(W-w)/2:(H-h)/2:shortest=1,fps=30,format=yuv420p[v]`;
     if(audio){
       const ae=(audio.name.split(".").pop()||"wav").toLowerCase();
       const an=`adaudio_${ci}_${ai}.${ae}`;
       ffmpeg.FS("writeFile",an,new Uint8Array(await audio.arrayBuffer()));
-      await ffExec(
-        "-loop","1","-i",bn,"-i",an,
-        "-t",String(adLen),
-        "-filter_complex",
-        `[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v];[1:a]volume=${effVol},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`,
-        "-map","[v]","-map","[a]",
-        "-c:v","libx264","-preset","ultrafast","-crf","23",
-        "-c:a","aac","-b:a","128k",
-        mediaName
-      );
+      await ffExec("-loop","1","-i",bn,"-i",an,"-t",String(adLen),
+        "-filter_complex",`${VG};[1:a]volume=${effVol},${AF},apad[a]`,
+        "-map","[v]","-map","[a]",...ENC,mediaName);
       safeUnlink(an);
     }else{
-      await ffExec(
-        "-loop","1","-i",bn,
-        "-f","lavfi","-i","anullsrc=channel_layout=stereo:sample_rate=44100",
-        "-t",String(adLen),
-        "-filter_complex",
-        `[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v];[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`,
-        "-map","[v]","-map","[a]",
-        "-c:v","libx264","-preset","ultrafast","-crf","23",
-        "-c:a","aac","-b:a","128k",
-        mediaName
-      );
+      await ffExec("-loop","1","-i",bn,...SILENCE,"-t",String(adLen),
+        "-filter_complex",`${VG};[1:a]${AF}[a]`,
+        "-map","[v]","-map","[a]",...ENC,mediaName);
     }
     safeUnlink(bn);
+    return adLen;
   }
 
   async function run(){
@@ -518,6 +533,7 @@
     if(!file){alert("Сначала выберите исходное видео.");return;}
     running=true;
     ffLogs=[];
+    step("запуск");
     $("fflog").hidden=true;
     $("fflog").textContent="";
     updateStartBtn();
@@ -529,17 +545,17 @@
     try{
       await ensure();
       status("Загрузка исходного видео…");
-      const srcBytes=new Uint8Array(await file.arrayBuffer());
-      safeUnlink("source.mp4");
-      ffmpeg.FS("writeFile","source.mp4",srcBytes);
+      step("загрузка исходного видео");
+      await putSource();
+      step("анализ исходного видео");
+      const srcInfo=await probe("source.mp4");
+      if(!(duration>0)&&srcInfo.duration>0)duration=srcInfo.duration;
       const seg=Number($("segment").value);
       if(!seg||seg<1)throw Error("Длительность фрагмента должна быть не меньше 1 секунды.");
       const total=duration?Math.ceil(duration/seg):1;
 
       for(let ci=0;ci<total;ci++){
-        if(!fileExists("source.mp4")){
-          ffmpeg.FS("writeFile","source.mp4",srcBytes);
-        }
+        if(!fileExists("source.mp4"))await putSource();
         const start=ci*seg;
         const clipLen=duration?Math.min(seg,duration-start):seg;
         if(clipLen<=0)break;
@@ -548,10 +564,13 @@
 
         const raw=`raw_${ci}.mp4`;
         safeUnlink(raw);
-        await ffExec("-ss",String(start),"-i","source.mp4","-t",String(clipLen),"-map","0:v:0","-map","0:a?","-c","copy",raw);
-        if(!fileExists(raw)){
-          if(!fileExists("source.mp4"))ffmpeg.FS("writeFile","source.mp4",srcBytes);
-          await ffExec("-ss",String(start),"-i","source.mp4","-t",String(clipLen),"-map","0:v:0","-c:v","libx264","-preset","ultrafast","-crf","23",raw);
+        step("нарезка фрагмента");
+        if(srcInfo.copySafe){
+          // без перекодирования: качество исходника сохраняется
+          await ffExec("-ss",String(start),"-i","source.mp4","-t",String(clipLen),"-map","0:v:0","-map","0:a?","-c","copy",raw);
+        }else{
+          // кодеки нельзя положить в MP4 без перекодирования
+          await ffExec("-ss",String(start),"-i","source.mp4","-t",String(clipLen),"-map","0:v:0","-map","0:a?",...ENC,raw);
         }
         if(!fileExists(raw))throw Error(`Не удалось нарезать исходный фрагмент ${ci+1}.`);
 
@@ -567,7 +586,7 @@
         safeUnlink(final);
 
         if(!valid.length){
-          await ffExec("-i",raw,"-c","copy",final);
+          ffmpeg.FS("rename",raw,final);
           if(!fileExists(final))throw Error(`Не удалось сохранить фрагмент ${ci+1}.`);
           const data=ffmpeg.FS("readFile",final);
           if(!data||!data.length)throw Error(`Пустой выходной файл для фрагмента ${ci+1}.`);
@@ -605,9 +624,8 @@
           if(effectiveTime>=currentDur)continue;
 
           if(mode==="overlay"&&visual.type.startsWith("image/")){
-            const ext=(visual.name.split(".").pop()||"png").toLowerCase();
-            const bn=`banner_ov_${ci}_${ai}.${ext}`;
-            ffmpeg.FS("writeFile",bn,new Uint8Array(await visual.arrayBuffer()));
+            const bn=await prepBanner(visual,ad,`ov_${ci}_${ai}`);
+            step("наложение баннера");
             const ovDur=Math.min(adLen,Math.max(0.1,currentDur-effectiveTime));
             const next=`ov_${ci}_${ai}.mp4`;
             safeUnlink(next);
@@ -632,7 +650,7 @@
 
           const mediaName=`admedia_${ci}_${ai}.mp4`;
           safeUnlink(mediaName);
-          await buildAdMedia(ad,visual,audio,adLen,volume,mediaName,ci,ai);
+          const adReal=await buildAdMedia(ad,visual,audio,adLen,volume,mediaName,ci,ai);
           if(!fileExists(mediaName))throw Error(`Не удалось подготовить рекламную вставку ${ai+1} во фрагменте ${ci+1}.`);
           tempFiles.push(mediaName);
 
@@ -642,6 +660,7 @@
           const next=`assembled_${ci}_${ai}.mp4`;
           safeUnlink(next);
 
+          step("сборка фрагмента с рекламой");
           if(headDur>0.05&&tailDur>0.05){
             await ffExec(
               "-i",current,"-i",mediaName,
@@ -677,11 +696,11 @@
           if(!fileExists(next))throw Error(`Не удалось склеить видео с баннером ${ai+1} во фрагменте ${ci+1}.`);
           tempFiles.push(next);
           current=next;
-          currentDur+=adLen;
-          timeShift+=adLen;
+          currentDur+=adReal;
+          timeShift+=adReal;
         }
 
-        await ffExec("-i",current,"-c:v","libx264","-preset","ultrafast","-crf","23","-c:a","aac","-b:a","128k",final);
+        ffmpeg.FS("rename",current,final);
         if(!fileExists(final))throw Error(`Не удалось сформировать финальный файл фрагмента ${ci+1}.`);
         const data=ffmpeg.FS("readFile",final);
         if(!data||!data.length)throw Error(`Пустой выходной файл для фрагмента ${ci+1}.`);
@@ -697,7 +716,7 @@
       renderResults();
       show("done");
     }catch(e){
-      $("workErr").textContent=(e?.message||String(e))+" Возможно, устройству не хватает памяти или браузер не поддерживает нужный кодек.";
+      $("workErr").textContent=explainError(e);
       $("workErr").hidden=false;
       renderLogOnError();
       $("retry").hidden=false;
